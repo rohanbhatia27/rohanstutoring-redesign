@@ -18,6 +18,7 @@ const INDEXABLE_PAGES = [
   { file: 'courses/advanced.html', canonical: 'https://www.rohanstutoring.com/courses/advanced' },
   { file: 'courses/blueprint.html', canonical: 'https://www.rohanstutoring.com/courses/blueprint' },
   { file: 'courses/comprehensive.html', canonical: 'https://www.rohanstutoring.com/courses/comprehensive' },
+  { file: 'courses/march-intensive.html', canonical: 'https://www.rohanstutoring.com/courses/march-intensive' },
   { file: 'courses/essay-collection.html', canonical: 'https://www.rohanstutoring.com/courses/essay-collection' },
   { file: 'courses/essay-marking.html', canonical: 'https://www.rohanstutoring.com/courses/essay-marking' },
   { file: 'courses/mastery.html', canonical: 'https://www.rohanstutoring.com/courses/mastery' },
@@ -68,6 +69,7 @@ test('course schema urls do not point at .html variants', () => {
     'courses/advanced.html',
     'courses/blueprint.html',
     'courses/comprehensive.html',
+    'courses/march-intensive.html',
     'courses/essay-collection.html',
     'courses/essay-marking.html',
     'courses/mastery.html',
@@ -98,10 +100,9 @@ test('vercel redirects normalize .html public pages to clean URLs', () => {
     '/game-plan-thank-you.html -> /game-plan-thank-you',
     '/courses/advanced.html -> /courses/advanced',
     '/courses/blueprint.html -> /courses/blueprint',
-    '/courses/comprehensive.html -> /courses/comprehensive',
+    '/courses/march-intensive.html -> /courses/march-intensive',
     '/courses/essay-collection.html -> /courses/essay-collection',
     '/courses/essay-marking.html -> /courses/essay-marking',
-    '/courses/mastery.html -> /courses/mastery',
     '/courses/private-mentoring.html -> /courses/private-mentoring',
     '/courses/s1-rescue-sprint.html -> /courses/s1-rescue-sprint',
     '/courses/s2-rescue-sprint.html -> /courses/s2-rescue-sprint',
@@ -116,6 +117,20 @@ test('vercel redirects normalize .html public pages to clean URLs', () => {
 
   for (const rule of expected) {
     assert.ok(redirects.includes(rule), `Missing redirect: ${rule}`);
+  }
+});
+
+test('paused live course URLs temporarily redirect to March Intensive and leave the sitemap', () => {
+  const { redirects } = JSON.parse(read('vercel.json'));
+  const sitemap = read('sitemap.xml');
+  for (const slug of ['comprehensive', 'mastery', 's1-comprehensive', 's2-comprehensive']) {
+    for (const suffix of ['', '.html']) {
+      const source = `/courses/${slug}${suffix}`;
+      const redirect = redirects.find((rule) => rule.source === source);
+      assert.equal(redirect?.destination, '/courses/march-intensive', source);
+      assert.equal(redirect?.permanent, false, source);
+    }
+    assert.ok(!sitemap.includes(`/courses/${slug}</loc>`), slug);
   }
 });
 
@@ -179,16 +194,17 @@ test('S2 Slam lead magnet CTAs point to the dedicated signup page instead of loo
   }
 });
 
-test('homepage hero urgency CTA promotes the Comprehensive Course', () => {
+test('homepage hero urgency CTA promotes the March Intensive', () => {
   const html = read('index.html');
   const urgencyLink = html.match(/<a href="([^"]+)" class="hero__urgency[^"]*"[^>]*>[\s\S]*?<span class="hero__urgency-text">([^<]+)<\/span>/);
 
   assert.ok(urgencyLink, 'Homepage hero urgency CTA should exist');
-  assert.equal(urgencyLink[1], '/courses/comprehensive');
-  assert.match(urgencyLink[2], /Capped at 25/i);
+  assert.equal(urgencyLink[1], '/courses/march-intensive');
+  assert.match(urgencyLink[2], /March Intensive/i);
+  assert.match(urgencyLink[2], /12 Dec/i);
 });
 
-test('homepage courses section ladders Essentials, Comprehensive, and Mastery', () => {
+test('homepage courses section ladders Essentials, March Intensive, and March Intensive Premium', () => {
   const html = read('index.html');
   const compareSection = html.match(/<div class="courses__compare">([\s\S]*?)<\/div>\s*<div class="courses__footer/);
 
@@ -196,37 +212,34 @@ test('homepage courses section ladders Essentials, Comprehensive, and Mastery', 
 
   const sectionHtml = compareSection[1];
   const essentialsIndex = sectionHtml.indexOf('/courses/starter-pack');
-  const comprehensiveIndex = sectionHtml.indexOf('/courses/comprehensive');
-  const masteryIndex = sectionHtml.indexOf('/courses/mastery');
+  const intensiveIndex = sectionHtml.indexOf('href="/courses/march-intensive"');
+  const premiumIndex = sectionHtml.indexOf('href="/courses/march-intensive#pricing"');
 
   assert.notEqual(essentialsIndex, -1, 'Essentials Playbook should be a homepage card');
-  assert.notEqual(comprehensiveIndex, -1, 'Comprehensive should be a homepage card');
-  assert.notEqual(masteryIndex, -1, 'Mastery should be a homepage card');
-  assert.ok(essentialsIndex < comprehensiveIndex && comprehensiveIndex < masteryIndex, 'Cards should ladder from Essentials to Comprehensive to Mastery');
+  assert.notEqual(intensiveIndex, -1, 'March Intensive should be a homepage card');
+  assert.notEqual(premiumIndex, -1, 'March Intensive Premium should be a homepage card');
+  assert.ok(essentialsIndex < intensiveIndex && intensiveIndex < premiumIndex, 'Cards should ladder from Essentials to March Intensive to March Intensive Premium');
 
   assert.match(sectionHtml, /\$97/);
-  assert.match(sectionHtml, /\$1,799/);
-  assert.doesNotMatch(sectionHtml, /\$1,599|early bird|1 October/i);
-  assert.match(sectionHtml, /\$2,699/);
+  assert.match(sectionHtml, /\$1,699/);
+  assert.match(sectionHtml, /\$2,599/);
   assert.match(sectionHtml, /Your \$97 carries forward/i);
-  assert.match(sectionHtml, /course-tier--featured[\s\S]*GAMSAT Comprehensive Course/);
-  assert.match(sectionHtml, /course-tier--premium[\s\S]*GAMSAT Mastery Program/);
-  assert.doesNotMatch(sectionHtml, /Join Waitlist/i);
+  assert.match(sectionHtml, /course-tier--featured[\s\S]*GAMSAT March Intensive/);
+  assert.match(sectionHtml, /course-tier--premium[\s\S]*March Intensive Premium/);
+  assert.doesNotMatch(sectionHtml, /GAMSAT Comprehensive Course|GAMSAT Mastery Program|\/courses\/comprehensive|\/courses\/mastery|Sold Out/i, 'Comprehensive and Mastery should be retired from the homepage courses grid');
+  assert.doesNotMatch(html, /\/courses\/comprehensive|\/courses\/mastery/, 'Homepage should not link to retired Comprehensive or Mastery pages');
 });
 
-test('courses page split-course upsell shows the current comprehensive saving', () => {
+test('courses page drops the comprehensive upsell while comprehensive is sold out', () => {
   const html = read('courses.html');
 
-  assert.match(html, /Take the full Comprehensive Course[\s\S]*save \$199/i);
-  assert.doesNotMatch(html, /Take the full Comprehensive Course[\s\S]*save \$[23]99/i);
+  assert.doesNotMatch(html, /Take the full Comprehensive Course/i);
 });
 
-test('courses page does not expose merge conflict markers in live cards', () => {
+test('courses page does not expose merge conflict markers', () => {
   const html = read('courses.html');
 
   assert.doesNotMatch(html, /<<<<<<<|=======|>>>>>>>/);
-  assert.match(html, /GAMSAT Live Comprehensive Course[\s\S]*80\+ hr library/);
-  assert.doesNotMatch(html, /GAMSAT Live Comprehensive Course[\s\S]*50\+ hr library/);
 });
 
 test('public forms do not ship placeholder Turnstile site keys', () => {
@@ -377,6 +390,7 @@ test('public-page links no longer point at .html paths', () => {
     'courses/advanced.html',
     'courses/blueprint.html',
     'courses/comprehensive.html',
+    'courses/march-intensive.html',
     'courses/essay-collection.html',
     'courses/essay-marking.html',
     'courses/mastery.html',
@@ -399,6 +413,7 @@ test('public-page links no longer point at .html paths', () => {
 test('sitemap includes all confirmed indexable public pages', () => {
   const sitemap = read('sitemap.xml');
   const expectedUrls = [
+    'https://www.rohanstutoring.com/courses/march-intensive',
     'https://www.rohanstutoring.com/quiz',
     'https://www.rohanstutoring.com/quote-generator',
     'https://www.rohanstutoring.com/s1-mock',
@@ -446,8 +461,8 @@ test('essay marking is open on the pre-August terms', () => {
   }
 });
 
-test('mastery checkout tagline reflects open enrolment', () => {
+test('mastery checkout tagline reflects sold-out status', () => {
   const { CATALOG } = require('../api/_lib/catalog.server.js');
-  assert.doesNotMatch(CATALOG.mastery.tagline, /waitlist/i);
-  assert.match(CATALOG.mastery.tagline, /Enrolment open/);
+  assert.match(CATALOG.mastery.tagline, /Sold out/);
+  assert.equal(CATALOG.mastery.available, false);
 });

@@ -19,7 +19,7 @@ async function auditInstalments({ stripeClient, alert, date = new Date().toISOSt
     const verified = count && subscription.start_date && subscription.items?.data?.length === 1 && item?.price?.recurring?.interval === 'month' && (item.price.recurring.interval_count || 1) === 1 && schedule?.end_behavior === 'cancel' && schedule.phases?.length === 1 && phase.start_date === subscription.start_date && phase.end_date === addMonths(subscription.start_date, count) && phase.items?.length === 1 && schedulePrice === item.price.id && phase.items[0].quantity === (item.quantity || 1);
     if (!verified) {
       unverified++;
-      const sent = await alert({ baseSlug: slug || 'unknown', customerEmail: subscription.metadata.customer_email || '', provider: 'stripe', paymentId: subscription.id, failedStep: `instalment_schedule_${date}`, errorMessage: 'Active instalment subscription has no verified four-period cancellation schedule.' });
+      const sent = await alert({ baseSlug: slug || 'unknown', customerEmail: subscription.metadata.customer_email || '', provider: 'stripe', paymentId: subscription.id, failedStep: `instalment_schedule_${date}`, errorMessage: 'Active instalment subscription has no verified cancellation schedule matching its plan length.' });
       if (!sent) throw new Error(`Could not send instalment schedule alert for ${subscription.id}`);
     }
   }

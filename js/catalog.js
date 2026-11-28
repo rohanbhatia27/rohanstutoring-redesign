@@ -9,6 +9,8 @@
  * Server-only fields (fulfillment, kit, drive) live in api/_lib/catalog.server.js.
  *
  * To reopen live coaching: update COHORT_STATUSES.liveCoaching.
+ * To reopen a sold-out cohort course: map its slug back to 'liveCoaching' in
+ * COHORT_STATUS_BY_SLUG.
  * To reopen a rescue sprint: flip `available` to true for that entry.
  * To pause essay marking: set ESSAY_MARKING_AVAILABLE to false.
  */
@@ -27,13 +29,37 @@
       label: 'Enrol Now',
       publicMessage: 'Enrolments are open for the summer cohort. The first class is Sunday 29 November 2026, and enrolment closes Friday 27 November.',
     },
+    // Summer cohort sold out (27 Nov 2026) for Comprehensive, S1-only and
+    // Mastery. Existing instalment subscriptions are unaffected.
+    soldOut: {
+      status: 'soldOut',
+      available: false,
+      label: 'Join Waitlist',
+      publicMessage: 'This course is sold out for the summer cohort. Join the waitlist and we will reach out when the next intake opens.',
+    },
+    // Summer cohort enrolment closed (27 Nov 2026) for S2-only.
+    enrolmentClosed: {
+      status: 'closed',
+      available: false,
+      label: 'Join Waitlist',
+      publicMessage: 'Enrolment for the summer cohort is closed. Join the waitlist and we will reach out when the next intake opens.',
+    },
+    // GAMSAT March Intensive (12 Dec 2026 – 13 Mar 2027), capped at 15 seats.
+    marchIntensive: {
+      status: 'open',
+      available: true,
+      label: 'Enrol Now',
+      publicMessage: 'Enrolments are open for the GAMSAT March Intensive. First class Saturday 12 December 2026; enrolment closes Thursday 10 December.',
+    },
   };
 
   const COHORT_STATUS_BY_SLUG = {
-    comprehensive: 'liveCoaching',
-    's1-comprehensive': 'liveCoaching',
-    's2-comprehensive': 'liveCoaching',
-    mastery: 'liveCoaching',
+    comprehensive: 'soldOut',
+    's1-comprehensive': 'soldOut',
+    's2-comprehensive': 'enrolmentClosed',
+    mastery: 'soldOut',
+    'march-intensive': 'marchIntensive',
+    'march-intensive-premium': 'marchIntensive',
   };
 
   function getCohortStatusForSlug(slug) {
@@ -369,6 +395,171 @@
       pageSlug: 'comprehensive',
     },
 
+    'march-intensive': {
+      slug: 'march-intensive',
+      name: 'GAMSAT March Intensive',
+      title: 'GAMSAT March Intensive',
+      // 16 live classes over 8 weekends (12 Dec 2026 – 13 Mar 2027), Base tier only.
+      // Paid in full: $1,699 (+1 bonus marked essay = 5 total).
+      // Instalments: 3 x $629/month ($1,887 total, ~11% premium).
+      priceCents: 169900,
+      available: isCohortAvailable('march-intensive'),
+      highTicket: true,
+      afterpay: false,
+      instalmentEligible: true,
+      askSittingNumber: true,
+      allowedUpsells: [],
+      upsellPriceOverrides: {},
+      image: '/assets/class-preview-s1.webp',
+      tagline: '16 live classes over 8 weekends  Starts 12 Dec',
+      features: [
+        '16 live S1 & S2 classes with Rohan (all recorded)',
+        'Full Blueprint library from day one (80+ hours)',
+        'Weekly Game Plan + No-Backslide Holiday Plan',
+        '4 essays marked by Rohan (+1 bonus if paid in full)',
+        'Timed S2 mock + live debrief & 2 bonus sessions',
+        'Two-class refund guarantee',
+      ],
+      isDigital: false,
+      successType: 'cohort',
+      instalment: {
+        label: 'or 3 × $629 instalments ($1,887 total) →',
+        url: '/checkout/?product=march-intensive&paymentMode=instalments',
+        plan: {
+          count: 3,
+          firstPayment: 629,
+          recurringPayment: 629,
+          // price_1UgOGgH5JsZI731GoLkqqO2P — $629/month, active in Stripe on
+          // prod_VhnsORhgTOTM9a (Rohan's GAMSAT March Intensive).
+          priceEnvKey: 'STRIPE_PRICE_MARCH_INTENSIVE_INSTALMENT',
+        },
+      },
+      orderBump: null,
+      pageSlug: 'march-intensive',
+    },
+
+    'march-intensive-premium': {
+      slug: 'march-intensive-premium',
+      name: 'GAMSAT March Intensive Premium',
+      title: 'GAMSAT March Intensive Premium',
+      // Premium tier, capped at 6. Everything in Base plus 4 semi-privates
+      // with Rohan (max 6 students), 4 extra marked essays (8 total) and a
+      // 30-minute private diagnostic with Shayan.
+      // Paid in full: $2,599. Instalments: 3 x $959/month ($2,877 total).
+      priceCents: 259900,
+      available: isCohortAvailable('march-intensive-premium'),
+      highTicket: true,
+      afterpay: false,
+      instalmentEligible: true,
+      askSittingNumber: true,
+      allowedUpsells: [],
+      upsellPriceOverrides: {},
+      image: '/assets/class-preview-s1.webp',
+      tagline: 'Premium · 6 places · Starts 12 Dec',
+      features: [
+        'Everything in the March Intensive',
+        '4 semi-privates with Rohan (max 6 students)',
+        '8 essays marked by Rohan in total',
+        '30-minute private diagnostic with Shayan',
+        '16 live S1 & S2 classes (all recorded) + Blueprint library',
+        'Two-class refund guarantee',
+      ],
+      isDigital: false,
+      successType: 'cohort',
+      instalment: {
+        label: 'or 3 × $959 instalments ($2,877 total) →',
+        url: '/checkout/?product=march-intensive-premium&paymentMode=instalments',
+        plan: {
+          count: 3,
+          firstPayment: 959,
+          recurringPayment: 959,
+          // price_1UgWCOH5JsZI731GOP9uEg4I — $959/month, active in Stripe on
+          // prod_Vhw4ZmULxfYOfD (Rohan's GAMSAT March Intensive Premium).
+          priceEnvKey: 'STRIPE_PRICE_MARCH_INTENSIVE_PREMIUM_INSTALMENT',
+        },
+      },
+      orderBump: null,
+      pageSlug: 'march-intensive',
+    },
+
+    // S1-only option: 8 Saturday classes (12 Dec 2026 – 13 Mar 2027).
+    // price_1UgcMIH5JsZI731GC3jY90PM — $399/month on prod_Vi2RvlGdS0lNPw.
+    'march-intensive-s1': {
+      slug: 'march-intensive-s1',
+      name: 'GAMSAT March Intensive: Section 1',
+      title: 'GAMSAT March Intensive: Section 1 Only',
+      priceCents: 94900,
+      available: true,
+      highTicket: true,
+      afterpay: false,
+      instalmentEligible: true,
+      askSittingNumber: true,
+      allowedUpsells: [],
+      upsellPriceOverrides: {},
+      image: '/assets/class-preview-s1.webp',
+      tagline: '8 live S1 classes  Starts 12 Dec',
+      features: [
+        '8 live S1 classes with Rohan (all recorded)',
+        'Section 1 Blueprint from day one',
+        'Last-Two Diagnostic + S1 Keep-Warm Clinic',
+        'Weekly Game Plan + No-Backslide Holiday Plan',
+        'Two-class refund guarantee',
+      ],
+      isDigital: false,
+      successType: 'cohort',
+      instalment: {
+        label: 'or 3 × $399 instalments ($1,197 total) →',
+        url: '/checkout/?product=march-intensive-s1&paymentMode=instalments',
+        plan: {
+          count: 3,
+          firstPayment: 399,
+          recurringPayment: 399,
+          priceEnvKey: 'STRIPE_PRICE_MARCH_INTENSIVE_S1_INSTALMENT',
+        },
+      },
+      orderBump: null,
+      pageSlug: 'march-intensive-s1',
+    },
+
+    // S2-only option: 8 Sunday classes (13 Dec 2026 – 21 Feb 2027).
+    // price_1UgcMIH5JsZI731GBNQ58qNC — $399/month on prod_Vi2RacSGKYhUhr.
+    'march-intensive-s2': {
+      slug: 'march-intensive-s2',
+      name: 'GAMSAT March Intensive: Section 2',
+      title: 'GAMSAT March Intensive: Section 2 Only',
+      priceCents: 94900,
+      available: true,
+      highTicket: true,
+      afterpay: false,
+      instalmentEligible: true,
+      askSittingNumber: true,
+      allowedUpsells: [],
+      upsellPriceOverrides: {},
+      image: '/assets/class-preview-s2-strategy.webp',
+      tagline: '8 live S2 classes  Starts 13 Dec',
+      features: [
+        '8 live S2 classes with Rohan (all recorded)',
+        '4 essays marked by Rohan',
+        'Timed S2 mock + live debrief',
+        'Section 2 Blueprint from day one',
+        'Two-class refund guarantee',
+      ],
+      isDigital: false,
+      successType: 'cohort',
+      instalment: {
+        label: 'or 3 × $399 instalments ($1,197 total) →',
+        url: '/checkout/?product=march-intensive-s2&paymentMode=instalments',
+        plan: {
+          count: 3,
+          firstPayment: 399,
+          recurringPayment: 399,
+          priceEnvKey: 'STRIPE_PRICE_MARCH_INTENSIVE_S2_INSTALMENT',
+        },
+      },
+      orderBump: null,
+      pageSlug: 'march-intensive-s2',
+    },
+
     's1-comprehensive': {
       slug: 's1-comprehensive',
       name: 'Section 1 Comprehensive Course',
@@ -433,7 +624,7 @@
       allowedUpsells: ['mentoring-single'],
       upsellPriceOverrides: { 'mentoring-single': 9900 },
       image: '/assets/courses/mastery-course-card.webp',
-      tagline: 'Private tutorials  Unlimited essay marking  Enrolment open',
+      tagline: 'Private tutorials  Unlimited essay marking  Sold out',
       features: [
         'Everything in the Comprehensive Course',
         '5 × 1:1 private tutorials with Rohan',

@@ -57,6 +57,21 @@ const {
 const createCheckoutHandler = require('../api/create-checkout.js');
 const createPaymentIntentHandler = createCheckoutHandler;
 const createInstalmentSessionHandler = createCheckoutHandler;
+
+// The instalment machinery only serves sold-out cohort products right now.
+// Treat them as available for the duration of a test so the coverage keeps
+// running for when enrolments reopen.
+function withAvailableProducts(slugs, fn) {
+  return async () => {
+    const unavailable = createCheckoutHandler.UNAVAILABLE_PRODUCTS;
+    const reopened = slugs.filter((slug) => unavailable.delete(slug));
+    try {
+      await fn();
+    } finally {
+      reopened.forEach((slug) => unavailable.add(slug));
+    }
+  };
+}
 const kit = require('../api/_lib/_kit.js');
 const payPalOrderHandler = require('../api/paypal-order.js');
 const createPayPalOrderHandler = payPalOrderHandler;
@@ -248,14 +263,19 @@ test('getProductFromSearch resolves s1-comprehensive and s2-comprehensive', () =
   assert.equal(getProductFromSearch('?product=s2-comprehensive').name, PRODUCTS['s2-comprehensive'].name);
 });
 
-test('cohort course availability is driven by one centralized status', () => {
-  const cohortSlugs = ['comprehensive', 's1-comprehensive', 's2-comprehensive', 'mastery'];
-
+test('cohort course availability is driven by centralized statuses', () => {
   assert.equal(COHORT_STATUSES.liveCoaching.status, 'open');
+  assert.equal(COHORT_STATUSES.soldOut.status, 'soldOut');
+  assert.equal(COHORT_STATUSES.enrolmentClosed.status, 'closed');
 
-  for (const slug of cohortSlugs) {
-    assert.equal(getCohortStatusForSlug(slug), COHORT_STATUSES.liveCoaching);
-    assert.equal(CATALOG[slug].available, true, `${slug} should inherit the live coaching open status`);
+  // S2-only enrolment is closed for the summer cohort.
+  assert.equal(getCohortStatusForSlug('s2-comprehensive'), COHORT_STATUSES.enrolmentClosed);
+  assert.equal(CATALOG['s2-comprehensive'].available, false);
+
+  // Comprehensive, S1-only and Mastery are sold out.
+  for (const slug of ['comprehensive', 's1-comprehensive', 'mastery']) {
+    assert.equal(getCohortStatusForSlug(slug), COHORT_STATUSES.soldOut);
+    assert.equal(CATALOG[slug].available, false, `${slug} should be sold out`);
   }
 });
 
@@ -859,6 +879,25 @@ test('initCheckoutPage shows the waitlist for a sold-out sprint instead of start
     global.document = previousDocument;
     global.fetch = previousFetch;
     global.Stripe = previousStripe;
+  }
+});
+
+test('paused live course checkout links point visitors to March Intensive', async () => {
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  try {
+    for (const slug of ['comprehensive', 'mastery', 's1-comprehensive', 's2-comprehensive']) {
+      const { windowObject, documentObject, elements } = createCheckoutSubmitTestEnv(`?product=${slug}`);
+      global.window = windowObject;
+      global.document = documentObject;
+      await initCheckoutPage();
+      assert.equal(elements['#checkout-grid'].hidden, true);
+      assert.equal(elements['#checkout-not-found'].hidden, false);
+      assert.match(elements['#checkout-not-found'].innerHTML, /href="\/courses\/march-intensive"/);
+    }
+  } finally {
+    global.window = previousWindow;
+    global.document = previousDocument;
   }
 });
 
@@ -2327,13 +2366,20 @@ test('payment intent handler resolves allowed checkout combinations and rejects 
     'Invalid upsell combination: blueprint + essay-collection'
   );
 
-  // The open cohorts resolve to the base price plus their mentoring bump.
+  // Sold-out cohorts are rejected before pricing.
   assert.equal(
     createPaymentIntentHandler.resolveCheckoutPurchase({
       slug: 'comprehensive',
       upsellSlug: 'mentoring-single',
-    }).amount,
-    189800
+    }).error,
+    'This product is currently unavailable.'
+  );
+
+  assert.equal(
+    createPaymentIntentHandler.resolveCheckoutPurchase({
+      slug: 's2-comprehensive',
+    }).error,
+    'This product is currently unavailable.'
   );
 
   assert.equal(
@@ -2341,8 +2387,8 @@ test('payment intent handler resolves allowed checkout combinations and rejects 
       slug: 'mastery',
       upsellSlug: 'mentoring-single',
       upsellQuantity: 6,
-    }).amount,
-    329300
+    }).error,
+    'This product is currently unavailable.'
   );
 
   assert.equal(
@@ -2373,6 +2419,28 @@ test('instalment session handler rejects unsupported product slugs', async () =>
   assert.match(res.body.error, /not available/i);
 });
 
+test('instalment session handler rejects sold-out products before Stripe', async () => {
+  for (const slug of ['comprehensive', 'mastery']) {
+    const req = {
+      method: 'POST',
+      headers: { origin: 'https://rohanstutoring.com' },
+      body: {
+        slug,
+        paymentMode: 'instalments',
+        customerName: 'Jane Smith',
+        email: 'jane@example.com',
+        phone: '+61 400 111 222',
+      },
+    };
+    const res = createJsonResponseRecorder();
+
+    await createInstalmentSessionHandler(req, res);
+
+    assert.equal(res.statusCode, 400, slug);
+    assert.equal(res.body.error, 'This product is currently unavailable.', slug);
+  }
+});
+
 test('instalment session handler rejects invalid payment modes', async () => {
   const req = {
     method: 'POST',
@@ -2394,7 +2462,7 @@ test('instalment session handler rejects invalid payment modes', async () => {
   assert.match(res.body.error, /payment mode/i);
 });
 
-test('instalment session handler rejects whitespace-only Stripe secret keys', async () => {
+test('instalment session handler rejects whitespace-only Stripe secret keys', withAvailableProducts(['comprehensive', 'mastery'], async () => {
   process.env.STRIPE_SECRET_KEY = '   ';
   process.env.STRIPE_PRICE_MASTERY_INSTALMENT = 'price_mastery_123';
 
@@ -2437,9 +2505,9 @@ test('instalment session handler rejects whitespace-only Stripe secret keys', as
     delete process.env.STRIPE_SECRET_KEY;
     delete process.env.STRIPE_PRICE_MASTERY_INSTALMENT;
   }
-});
+}));
 
-test('instalment session handler creates a subscription checkout session with first-checkout add-on only', async () => {
+test('instalment session handler creates a subscription checkout session with first-checkout add-on only', withAvailableProducts(['comprehensive', 'mastery'], async () => {
   process.env.STRIPE_SECRET_KEY = 'sk_test_123';
   process.env.STRIPE_PRICE_MASTERY_INSTALMENT = 'price_mastery_123';
 
@@ -2512,9 +2580,9 @@ test('instalment session handler creates a subscription checkout session with fi
     delete process.env.STRIPE_SECRET_KEY;
     delete process.env.STRIPE_PRICE_MASTERY_INSTALMENT;
   }
-});
+}));
 
-test('instalment session handler creates mastery add-on line items with selected quantity', async () => {
+test('instalment session handler creates mastery add-on line items with selected quantity', withAvailableProducts(['comprehensive', 'mastery'], async () => {
   process.env.STRIPE_SECRET_KEY = 'sk_test_123';
   process.env.STRIPE_PRICE_MASTERY_INSTALMENT = 'price_mastery_123';
 
@@ -2562,7 +2630,7 @@ test('instalment session handler creates mastery add-on line items with selected
     delete process.env.STRIPE_SECRET_KEY;
     delete process.env.STRIPE_PRICE_MASTERY_INSTALMENT;
   }
-});
+}));
 
 test('PayPal validation formats cents and custom IDs from server-side purchase data', () => {
   const purchase = createPaymentIntentHandler.resolveCheckoutPurchase({
@@ -3197,11 +3265,11 @@ test('PayPal webhook verifies signature, fetches the order, and fulfills capture
   }
 });
 
-test('isProductAvailable flags sold-out sprint slugs as unavailable and open cohorts as available', () => {
-  assert.equal(isProductAvailable('comprehensive'), true);
-  assert.equal(isProductAvailable('s1-comprehensive'), true);
-  assert.equal(isProductAvailable('s2-comprehensive'), true);
-  assert.equal(isProductAvailable('mastery'), true);
+test('isProductAvailable flags sold-out slugs as unavailable and open cohorts as available', () => {
+  assert.equal(isProductAvailable('comprehensive'), false);
+  assert.equal(isProductAvailable('s1-comprehensive'), false);
+  assert.equal(isProductAvailable('s2-comprehensive'), false);
+  assert.equal(isProductAvailable('mastery'), false);
   assert.equal(isProductAvailable('s1-rescue-sprint'), false);
   assert.equal(isProductAvailable('s2-rescue-sprint'), false);
   assert.equal(isProductAvailable('blueprint'), true);
@@ -3674,7 +3742,7 @@ test('payment intent status handler origin allow-list matches checkout endpoint'
   assert.equal(paymentIntentStatusHandler.isAllowedOrigin('https://evil.example.com'), false);
 });
 
-test('instalment session handler spreads a mastery fixed coupon across monthly payments', async () => {
+test('instalment session handler spreads a mastery fixed coupon across monthly payments', withAvailableProducts(['comprehensive', 'mastery'], async () => {
   process.env.STRIPE_SECRET_KEY = 'sk_test_123';
   process.env.STRIPE_PRICE_MASTERY_INSTALMENT = 'price_mastery_123';
 
@@ -3750,7 +3818,7 @@ test('instalment session handler spreads a mastery fixed coupon across monthly p
     delete process.env.STRIPE_SECRET_KEY;
     delete process.env.STRIPE_PRICE_MASTERY_INSTALMENT;
   }
-});
+}));
 
 test('payment intent status handler validates Stripe payment-intent IDs', () => {
   assert.equal(paymentIntentStatusHandler.isValidPaymentIntentId('pi_123'), true);
@@ -3970,10 +4038,10 @@ test('PayPal create handler refuses orders the PayPal flow cannot charge correct
     phone: '+61 400 111 222',
   };
   const cases = [
-    { action: 'create', slug: 'comprehensive', paymentMode: 'instalments' },
+    { action: 'create', slug: 'advanced', paymentMode: 'instalments' },
     { action: 'create', slug: 'blueprint', paymentMode: 'afterpay' },
-    { action: 'create', slug: 'comprehensive', couponCode: 'SAVE100' },
-    { action: 'create', slug: 'mastery', upsellSlug: 'mentoring-single', upsellQuantity: 3 },
+    { action: 'create', slug: 'advanced', couponCode: 'SAVE100' },
+    { action: 'create', slug: 'blueprint', upsellSlug: 'mentoring-single', upsellQuantity: 3 },
     { action: 'create', slug: 'blueprint', upsellSlug: 'mentoring-single', upsellSlug2: 'essay-pack-10' },
   ];
 
@@ -4169,5 +4237,115 @@ test('PayPal webhook holds an old order without a saved recipient for review', a
   } finally {
     store.load = oldLoad; global.fetch = oldFetch; paypalWebhookHandler.__resetForTests();
     delete process.env.PAYPAL_CLIENT_ID; delete process.env.PAYPAL_CLIENT_SECRET; delete process.env.PAYPAL_WEBHOOK_ID;
+  }
+});
+
+test('march-intensive catalog, 3-pay instalments, and sitting-number metadata work end to end', async () => {
+  const product = PRODUCTS['march-intensive'];
+  assert.ok(product, 'march-intensive should exist in PRODUCTS');
+  assert.equal(product.price, 1699);
+  assert.equal(product.askSittingNumber, true);
+  assert.equal(CATALOG['march-intensive'].available, true);
+  assert.deepEqual(getPaymentModeOptions('march-intensive'), ['full', 'instalments']);
+
+  const instalmentMarkup = buildInstalmentLinkMarkup(product);
+  assert.match(instalmentMarkup, /Pay in 3 instalments/);
+  assert.match(instalmentMarkup, /3 × \$629 instalments/);
+  assert.match(instalmentMarkup, /\(\$1,887 total\)/);
+
+  const planSummary = getInstalmentPlanSummary({
+    pageSlug: 'march-intensive',
+    paymentMode: 'instalments',
+    price: 1699,
+  });
+  assert.equal(planSummary.dueToday, 629);
+  assert.equal(planSummary.futurePaymentCount, 2);
+  assert.equal(planSummary.futurePaymentAmount, 629);
+
+  // Verify sitting number flows into Stripe PaymentIntent and Subscription metadata.
+  const capturedIntents = [];
+  const capturedSessions = [];
+  const previousSecret = process.env.STRIPE_SECRET_KEY;
+  const previousPrice = process.env.STRIPE_PRICE_MARCH_INTENSIVE_INSTALMENT;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_march_intensive';
+  process.env.STRIPE_PRICE_MARCH_INTENSIVE_INSTALMENT = 'price_1UgOGgH5JsZI731GoLkqqO2P';
+
+  createPaymentIntentHandler.__setStripeFactory(() => ({
+    paymentIntents: {
+      async create(payload) {
+        capturedIntents.push(payload);
+        return { id: 'pi_march_test', client_secret: 'pi_march_secret' };
+      },
+    },
+    checkout: {
+      sessions: {
+        async create(payload) {
+          capturedSessions.push(payload);
+          return { id: 'cs_march_test', url: 'https://checkout.stripe.com/c/pay/cs_march_test' };
+        },
+      },
+    },
+  }));
+
+  try {
+    const oneOffRes = {
+      statusCode: 200,
+      headers: {},
+      body: null,
+      setHeader(k, v) { this.headers[k] = v; },
+      status(code) { this.statusCode = code; return this; },
+      json(data) { this.body = data; return this; },
+      end() { return this; },
+    };
+    await createPaymentIntentHandler({
+      method: 'POST',
+      headers: { origin: 'https://www.rohanstutoring.com' },
+      body: {
+        mode: 'one_off',
+        slug: 'march-intensive',
+        email: 'student@example.com',
+        customerName: 'Alex Student',
+        phone: '+61 400 123 456',
+        sittingNumber: 'second',
+      },
+    }, oneOffRes);
+    assert.equal(oneOffRes.statusCode, 200);
+    assert.equal(capturedIntents.length, 1);
+    assert.equal(capturedIntents[0].amount, 169900);
+    assert.equal(capturedIntents[0].metadata.gamsat_sitting, 'second');
+
+    const instRes = {
+      statusCode: 200,
+      headers: {},
+      body: null,
+      setHeader(k, v) { this.headers[k] = v; },
+      status(code) { this.statusCode = code; return this; },
+      json(data) { this.body = data; return this; },
+      end() { return this; },
+    };
+    await createPaymentIntentHandler({
+      method: 'POST',
+      headers: { origin: 'https://www.rohanstutoring.com' },
+      body: {
+        mode: 'instalment',
+        paymentMode: 'instalments',
+        slug: 'march-intensive',
+        email: 'student@example.com',
+        customerName: 'Alex Student',
+        phone: '+61 400 123 456',
+        sittingNumber: 'third_or_more',
+      },
+    }, instRes);
+    assert.equal(instRes.statusCode, 200);
+    assert.equal(capturedSessions.length, 1);
+    assert.equal(capturedSessions[0].line_items[0].price, 'price_1UgOGgH5JsZI731GoLkqqO2P');
+    assert.equal(capturedSessions[0].metadata.gamsat_sitting, 'third_or_more');
+    assert.equal(capturedSessions[0].subscription_data.metadata.gamsat_sitting, 'third_or_more');
+  } finally {
+    createPaymentIntentHandler.__resetForTests();
+    if (previousSecret === undefined) delete process.env.STRIPE_SECRET_KEY;
+    else process.env.STRIPE_SECRET_KEY = previousSecret;
+    if (previousPrice === undefined) delete process.env.STRIPE_PRICE_MARCH_INTENSIVE_INSTALMENT;
+    else process.env.STRIPE_PRICE_MARCH_INTENSIVE_INSTALMENT = previousPrice;
   }
 });

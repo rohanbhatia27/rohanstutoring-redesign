@@ -3,15 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-test('mastery flagship card uses the dedicated featured image asset', () => {
+test('courses page features March Intensive and hides the previous live offers', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'courses.html'), 'utf8');
-  const masteryCard = html.match(/<a href="\/courses\/mastery" class="flagship-card flagship-card--premium reveal">[\s\S]*?<\/a>/);
-
-  assert.ok(masteryCard, 'expected mastery flagship card in courses.html');
-  assert.match(masteryCard[0], /<img\b[^>]*src="\/assets\/courses\/mastery-course-card\.webp"/);
-  assert.match(masteryCard[0], /\balt="GAMSAT Mastery Program"/);
-  assert.match(masteryCard[0], /\bwidth="960"/);
-  assert.match(masteryCard[0], /\bheight="540"/);
+  assert.match(html, /<h1[^>]*>GAMSAT <span>March Intensive<\/span><\/h1>/);
+  assert.doesNotMatch(html, /\/courses\/(?:comprehensive|mastery|s[12]-comprehensive)\b/);
 });
 
 test('courses page removes unused GSAP bundles and keeps above-the-fold course art sized and eager', () => {
@@ -20,10 +15,26 @@ test('courses page removes unused GSAP bundles and keeps above-the-fold course a
   assert.doesNotMatch(html, /gsap\.min\.js/, 'courses page should not load gsap');
   assert.doesNotMatch(html, /ScrollTrigger\.min\.js/, 'courses page should not load ScrollTrigger');
 
-  const heroPromo = html.match(/<a href="\/courses\/comprehensive" class="hero-promo-card">[\s\S]*?<\/a>/);
-  assert.ok(heroPromo, 'expected hero promo card in courses.html');
-  assert.match(heroPromo[0], /<img\b[^>]*src="\/assets\/courses\/comprehensive-course-card\.webp"[^>]*width="960"[^>]*height="540"/);
-  assert.doesNotMatch(heroPromo[0], /\bloading="lazy"/, 'above-the-fold promo image should not lazy load');
+  const logo = html.match(/<img\b[^>]*src="\/assets\/brand\/rohans-gamsat-logo\.webp"[^>]*>/);
+  assert.ok(logo, 'expected the business logo in the course hero');
+  assert.match(logo[0], /width="640"[^>]*height="794"/);
+  assert.match(logo[0], /loading="eager"/);
+  assert.doesNotMatch(html, /class-preview-s1\.webp|\/assets\/homepage\/rohan-hero-/);
+});
+
+test('March Intensive hero links to the enrolment options and timetable', () => {
+  const root = path.join(__dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'courses.html'), 'utf8');
+  const landing = fs.readFileSync(path.join(root, 'courses', 'march-intensive.html'), 'utf8');
+  const hero = html.match(/<section class="courses-hero"[\s\S]*?<\/section>/)?.[0] ?? '';
+
+  for (const id of ['pricing', 'timetable']) {
+    assert.ok(hero.includes(`href="/courses/march-intensive#${id}"`), id);
+    assert.ok(landing.includes(`id="${id}"`), id);
+  }
+  assert.doesNotMatch(hero, /A\$1,699|A\$629/);
+  assert.match(hero, /full refund/);
+  assert.match(hero, /10 December/);
 });
 
 test('courses page course tiles declare intrinsic image dimensions for key card assets', () => {
@@ -38,12 +49,5 @@ test('courses page course tiles declare intrinsic image dimensions for key card 
       html,
       new RegExp(`<img\\b[^>]*src="${src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*width="${width}"[^>]*height="${height}"`)
     );
-  }
-
-  const comprehensiveCards = html.match(/<img\b[^>]*src="\/assets\/courses\/comprehensive-course-card\.webp"[^>]*>/g) || [];
-  assert.ok(comprehensiveCards.length >= 1, 'expected at least one comprehensive course card image');
-  for (const card of comprehensiveCards) {
-    assert.match(card, /\bwidth="960"/);
-    assert.match(card, /\bheight="540"/);
   }
 });
