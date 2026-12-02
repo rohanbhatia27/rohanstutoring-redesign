@@ -63,12 +63,15 @@
 
   function initGA4() {
     window.dataLayer = window.dataLayer || [];
+    // IMPORTANT: gtag.js only processes dataLayer command entries that are
+    // Arguments objects (official snippet: dataLayer.push(arguments)).
+    // Pushing a real Array silently registers the script URL but never
+    // activates the destination, so no g/collect page_view is sent.
     function gtag() {
-      var args = Array.prototype.slice.call(arguments);
-      if (args[0] === 'event') {
-        args[2] = normalizeGA4EventParams(args[1], args[2]);
+      if (arguments[0] === 'event') {
+        arguments[2] = normalizeGA4EventParams(arguments[1], arguments[2]);
       }
-      window.dataLayer.push(args);
+      window.dataLayer.push(arguments);
     }
     window.gtag = window.gtag || gtag;
     window.gtag('js', new Date());
