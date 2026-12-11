@@ -3,6 +3,10 @@ const assert = require('node:assert/strict');
 
 const deliveryStore = require('../api/_lib/_email-delivery-store.js');
 test.beforeEach(() => {
+  process.env.RESEND_API_KEY = 'test';
+  process.env.BLUEPRINT_DRIVE_URL = 'https://drive.example/blueprint';
+  fulfillPaymentIntent.__setResendFactory(() => ({ emails: { send: async () => ({ data: { id: 'test_message' }, error: null }) } }));
+  require('../api/_lib/_send-fulfillment-email.js').__setResendFactory(() => ({ emails: { send: async () => ({ data: { id: 'test_blueprint_message' }, error: null }) } }));
   const rows = new Map();
   deliveryStore.__setRequest(async (method, data) => {
     if (method === 'reserve' && !rows.has(data.delivery_key)) rows.set(data.delivery_key, { ...data, status: 'pending', created_at: new Date().toISOString() });
@@ -10,7 +14,7 @@ test.beforeEach(() => {
     if (method === 'complete') Object.assign(rows.get(data.delivery_key), { status: 'sent', message_id: data.messageId });
   });
 });
-test.afterEach(() => deliveryStore.__resetForTests());
+test.afterEach(() => { deliveryStore.__resetForTests(); fulfillPaymentIntent.__resetForTests(); require('../api/_lib/_send-fulfillment-email.js').__resetForTests(); delete process.env.RESEND_API_KEY; delete process.env.BLUEPRINT_DRIVE_URL; });
 const { EventEmitter } = require('node:events');
 
 const fulfillPaymentIntent = require('../api/_lib/_fulfill-payment-intent.js');
@@ -1460,7 +1464,7 @@ test('a timed-out essay email is retried with its attachment and is not sent aga
   } } }));
   const stripeClient = { paymentIntents: { retrieve: async () => state, update: async (_, payload) => { state = { ...state, metadata: payload.metadata }; } } };
   try {
-    await fulfillPaymentIntent({ paymentIntent: state, stripeClient });
+    await assert.rejects(() => fulfillPaymentIntent({ paymentIntent: state, stripeClient }), /timeout/);
     assert.equal(state.metadata.confirmation_email_status, 'failed');
     await fulfillPaymentIntent({ paymentIntent: state, stripeClient });
     assert.equal(state.metadata.confirmation_email_status, 'sent');
@@ -1528,7 +1532,7 @@ test('a missing add-on PDF retries independently of a successful welcome email',
   } } }));
   const stripeClient = { paymentIntents: { retrieve: async () => state, update: async (_, payload) => { state = { ...state, metadata: payload.metadata }; } } };
   try {
-    await fulfillPaymentIntent({ paymentIntent: state, stripeClient });
+    await assert.rejects(() => fulfillPaymentIntent({ paymentIntent: state, stripeClient }), /timeout/);
     assert.equal(state.metadata.confirmation_email_status, 'sent');
     assert.equal(state.metadata.essay_pdf_email_status, 'failed');
     await fulfillPaymentIntent({ paymentIntent: state, stripeClient });
@@ -1536,4 +1540,19 @@ test('a missing add-on PDF retries independently of a successful welcome email',
     assert.equal(welcomes, 1);
     assert.equal(pdfAttempts, 2);
   } finally { fulfillPaymentIntent.__resetForTests(); delete process.env.RESEND_API_KEY; }
+});
+
+test('Stripe webhook returns 500 for failed email and succeeds on replay without resending', async () => {
+  process.env.STRIPE_SECRET_KEY = 'test'; process.env.STRIPE_WEBHOOK_SECRET = 'test';
+  let state = { id: 'pi_webhook_retry', status: 'succeeded', metadata: { base_slug: 'essay-collection', customer_email: 'student@example.com' } }, attempts = 0;
+  const stripe = { webhooks: { constructEvent: () => ({ type: 'payment_intent.succeeded', data: { object: state } }) }, paymentIntents: { retrieve: async () => state, update: async (_, payload) => { state = { ...state, metadata: payload.metadata }; } } };
+  stripeWebhookHandler.__setStripeFactory(() => stripe);
+  stripeWebhookHandler.__setSendGa4Purchase(async () => {});
+  fulfillPaymentIntent.__setResendFactory(() => ({ emails: { send: async () => { attempts++; if (attempts === 1) throw new Error('email timeout'); return { data: { id: 'accepted' }, error: null }; } } }));
+  try {
+    const req = { method: 'POST', headers: { 'stripe-signature': 'sig' }, rawBody: Buffer.from('{}') };
+    let res = createJsonResponseRecorder(); await stripeWebhookHandler(req, res); assert.equal(res.statusCode, 500);
+    res = createJsonResponseRecorder(); await stripeWebhookHandler(req, res); assert.equal(res.statusCode, 200);
+    res = createJsonResponseRecorder(); await stripeWebhookHandler(req, res); assert.equal(res.statusCode, 200); assert.equal(attempts, 2);
+  } finally { stripeWebhookHandler.__resetForTests(); delete process.env.STRIPE_SECRET_KEY; delete process.env.STRIPE_WEBHOOK_SECRET; }
 });

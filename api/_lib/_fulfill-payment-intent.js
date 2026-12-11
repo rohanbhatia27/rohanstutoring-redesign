@@ -401,6 +401,7 @@ async function fulfillPaymentIntent(options) {
   const stripeBillingName = String(currentPaymentIntent.charges?.data?.[0]?.billing_details?.name || '').trim();
   const customerName = String(stripeBillingName || metadata.customer_name || '').trim();
 
+  let emailFailure = null;
   const logBase = {
     provider: 'stripe',
     paymentId: paymentIntent.id,
@@ -455,6 +456,7 @@ async function fulfillPaymentIntent(options) {
             await logPurchaseEvent({ ...logBase, eventType: 'blueprint_access_email.sent', outcome: (emailResult.skipped || emailResult.alreadySent) ? 'skipped' : 'success' });
             console.log(`[fulfill-payment-intent] Blueprint access email ${emailResult.skipped ? 'skipped' : 'sent'} for ${customerEmail}`);
           } catch (emailErr) {
+            emailFailure = emailErr;
             console.error('[fulfill-payment-intent] Blueprint access email failed:', emailErr.message);
             try {
               await updateFulfillmentMetadata({
@@ -529,6 +531,7 @@ async function fulfillPaymentIntent(options) {
         await logPurchaseEvent({ ...logBase, eventType: 'email.sent', outcome: emailResult.alreadySent ? 'skipped' : 'success', meta: { messageId: emailResult.messageId, ...(emailResult.alreadySent ? { reason: 'already_sent' } : {}) } });
       }
     } catch (emailErr) {
+      emailFailure = emailErr;
       console.error('[fulfill-payment-intent] Confirmation email failed:', emailErr.message);
       await updateFulfillmentMetadata({ confirmation_email_status: 'failed', confirmation_email_error: String(emailErr.message).slice(0, 480) });
       await logPurchaseEvent({ ...logBase, eventType: 'email.failed', outcome: 'failure', errorMessage: emailErr.message });
@@ -549,6 +552,7 @@ async function fulfillPaymentIntent(options) {
         await updateFulfillmentMetadata({ essay_pdf_email_status: 'sent', essay_pdf_email_message_id: result.messageId });
         await logPurchaseEvent({ ...logBase, eventType: 'essay_pdf_email.sent', outcome: result.alreadySent ? 'skipped' : 'success', meta: { messageId: result.messageId, ...(result.alreadySent ? { reason: 'already_sent' } : {}) } });
       } catch (error) {
+        emailFailure = error;
         await updateFulfillmentMetadata({ essay_pdf_email_status: 'failed', essay_pdf_email_error: String(error.message).slice(0, 480) });
         await logPurchaseEvent({ ...logBase, eventType: 'essay_pdf_email.failed', outcome: 'failure', errorMessage: error.message });
         await safeAlert({ baseSlug, upsellSlug, customerEmail, provider: 'stripe', paymentId: paymentIntent.id, failedStep: 'essay_pdf_email', errorMessage: error.message });
@@ -590,6 +594,7 @@ async function fulfillPaymentIntent(options) {
     console.warn('[fulfill-payment-intent] No customer email found — skipping confirmation email');
   }
 
+  if (emailFailure) throw emailFailure;
   await logPurchaseEvent({ ...logBase, eventType: 'stripe.fulfilled', outcome: 'success' });
 
   return {

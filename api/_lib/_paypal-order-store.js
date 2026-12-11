@@ -18,7 +18,9 @@ async function save({ orderID, customer, purchase, currency }) {
 async function load(orderID) {
   const response = await request(`?order_id=eq.${encodeURIComponent(orderID)}&select=*`);
   const rows = await response.json();
-  if (!Array.isArray(rows) || rows.length !== 1) throw new Error('PayPal order has no saved checkout recipient; manual review required');
+  if (!Array.isArray(rows)) throw new Error('Invalid PayPal order storage response');
+  if (rows.length === 0) { const error = new Error('PayPal order has no saved checkout recipient; manual review required'); error.code = 'PAYPAL_ORDER_NOT_FOUND'; throw error; }
+  if (rows.length !== 1) throw new Error('Duplicate PayPal order records');
   const row = rows[0];
   return { customer: { email: row.customer_email, customerName: row.customer_name || '' }, purchase: row.purchase, amountCents: row.amount_cents, currency: row.currency };
 }

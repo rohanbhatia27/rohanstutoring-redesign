@@ -181,6 +181,7 @@ test('sendFulfillmentAlert escapes HTML in error message', async () => {
 test('fulfillPaymentIntent sends alert when Google Drive sharing fails', async () => {
   const alerts = [];
   process.env.RESEND_API_KEY = 're_test_key';
+  fulfillPaymentIntent.__setResendFactory(() => ({ emails: { send: async () => ({ data: { id: 'ok' }, error: null }) } }));
 
   fulfillPaymentIntent.__setAlertFn(async (args) => { alerts.push(args); });
 
@@ -237,7 +238,7 @@ test('fulfillPaymentIntent sends alert when confirmation email fails', async () 
   fulfillPaymentIntent.__setAlertFn(async (args) => { alerts.push(args); });
   process.env.RESEND_API_KEY = 're_test_key';
 
-  await fulfillPaymentIntent.fulfillPaymentIntent({
+  await assert.rejects(() => fulfillPaymentIntent.fulfillPaymentIntent({
     paymentIntent: {
       id: 'pi_email_fail',
       status: 'succeeded',
@@ -246,7 +247,7 @@ test('fulfillPaymentIntent sends alert when confirmation email fails', async () 
     stripeClient: {
       paymentIntents: { update: async () => ({}) },
     },
-  });
+  }), /Resend API down/);
 
   const emailAlert = alerts.find((a) => a.failedStep === 'email');
   assert.ok(emailAlert, 'Expected an email alert');
@@ -331,7 +332,7 @@ test('fulfillPaymentIntent sends alert for unknown product slug', async () => {
   fulfillPaymentIntent.__resetForTests();
 });
 
-test('fulfillPaymentIntent alert does not block success flow when alert itself fails', async () => {
+test('fulfillPaymentIntent preserves email failure when its alert also fails', async () => {
   fulfillPaymentIntent.__setResendFactory(() => ({
     emails: {
       send: async () => {
@@ -344,7 +345,7 @@ test('fulfillPaymentIntent alert does not block success flow when alert itself f
   });
   process.env.RESEND_API_KEY = 're_test_key';
 
-  const result = await fulfillPaymentIntent.fulfillPaymentIntent({
+  await assert.rejects(() => fulfillPaymentIntent.fulfillPaymentIntent({
     paymentIntent: {
       id: 'pi_alert_fail',
       status: 'succeeded',
@@ -353,9 +354,7 @@ test('fulfillPaymentIntent alert does not block success flow when alert itself f
     stripeClient: {
       paymentIntents: { update: async () => ({}) },
     },
-  });
-
-  assert.equal(result.alreadyFulfilled, false);
+  }), /Resend API down/);
 
   fulfillPaymentIntent.__resetForTests();
   delete process.env.RESEND_API_KEY;

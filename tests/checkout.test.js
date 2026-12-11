@@ -4349,3 +4349,47 @@ test('march-intensive catalog, 3-pay instalments, and sitting-number metadata wo
     else process.env.STRIPE_PRICE_MARCH_INTENSIVE_INSTALMENT = previousPrice;
   }
 });
+
+test('legacy approved PayPal checkout stores the student before capture', async () => {
+  process.env.PAYPAL_CLIENT_ID = 'test'; process.env.PAYPAL_CLIENT_SECRET = 'test';
+  process.env.PAYPAL_LEGACY_ORDER_CUTOFF = '2026-12-12T00:00:00Z';
+  const store = require('../api/_lib/_paypal-order-store.js');
+  const oldLoad = store.load, oldSave = store.save, oldFetch = global.fetch;
+  let saved, captured = false;
+  store.load = async () => { const error = new Error('not found'); error.code = 'PAYPAL_ORDER_NOT_FOUND'; throw error; };
+  store.save = async data => { saved = data; };
+  global.fetch = async (url, options = {}) => {
+    if (String(url).includes('/oauth2/token')) return { ok: true, json: async () => ({ access_token: 'test' }) };
+    if (String(url).endsWith('/capture')) {
+      captured = true;
+      assert.equal(saved.customer.email, 'student@example.com');
+      return { ok: true, json: async () => ({ id: 'ORDER123', status: 'COMPLETED', purchase_units: [{ custom_id: 'blueprint', payments: { captures: [{ status: 'COMPLETED', amount: { value: '599.00', currency_code: 'AUD' } }] } }] }) };
+    }
+    return { ok: true, json: async () => ({ id: 'ORDER123', status: 'APPROVED', create_time: '2026-12-11T23:00:00Z', purchase_units: [{ custom_id: 'blueprint', amount: { value: '599.00', currency_code: 'AUD' } }] }) };
+  };
+  try {
+    const res = createJsonResponseRecorder();
+    await payPalOrderHandler({ method: 'POST', headers: { origin: 'https://rohanstutoring.com' }, body: { action: 'capture', orderID: 'ORDER123', slug: 'blueprint', email: 'student@example.com', customerName: 'Student Name', phone: '+61 400 111 222' } }, res);
+    assert.equal(res.statusCode, 200); assert.equal(captured, true);
+  } finally { store.load = oldLoad; store.save = oldSave; global.fetch = oldFetch; delete process.env.PAYPAL_CLIENT_ID; delete process.env.PAYPAL_CLIENT_SECRET; delete process.env.PAYPAL_LEGACY_ORDER_CUTOFF; }
+});
+
+test('legacy recovery rejects orders created after the cutoff and storage errors', async () => {
+  process.env.PAYPAL_CLIENT_ID = 'test'; process.env.PAYPAL_CLIENT_SECRET = 'test'; process.env.PAYPAL_LEGACY_ORDER_CUTOFF = '2026-12-12T00:00:00Z';
+  const store = require('../api/_lib/_paypal-order-store.js');
+  const oldLoad = store.load, oldSave = store.save, oldFetch = global.fetch;
+  let mode = 'missing', saves = 0, lookups = 0;
+  store.load = async () => { const error = new Error(mode); if (mode === 'missing') error.code = 'PAYPAL_ORDER_NOT_FOUND'; throw error; };
+  store.save = async () => { saves++; };
+  global.fetch = async url => {
+    lookups++;
+    if (String(url).includes('/oauth2/token')) return { ok: true, json: async () => ({ access_token: 'test' }) };
+    return { ok: true, json: async () => ({ id: 'ORDER123', status: 'APPROVED', create_time: '2026-12-12T00:00:00Z', purchase_units: [{ custom_id: 'blueprint', amount: { value: '599.00', currency_code: 'AUD' } }] }) };
+  };
+  const req = { method: 'POST', headers: { origin: 'https://rohanstutoring.com' }, body: { action: 'capture', orderID: 'ORDER123', slug: 'blueprint', email: 'student@example.com', customerName: 'Student Name', phone: '+61 400 111 222' } };
+  try {
+    let res = createJsonResponseRecorder(); await payPalOrderHandler(req, res); assert.equal(res.statusCode, 500); assert.equal(saves, 0);
+    mode = 'database unavailable'; lookups = 0;
+    res = createJsonResponseRecorder(); await payPalOrderHandler(req, res); assert.equal(res.statusCode, 500); assert.equal(lookups, 0); assert.equal(saves, 0);
+  } finally { store.load = oldLoad; store.save = oldSave; global.fetch = oldFetch; delete process.env.PAYPAL_CLIENT_ID; delete process.env.PAYPAL_CLIENT_SECRET; delete process.env.PAYPAL_LEGACY_ORDER_CUTOFF; }
+});
