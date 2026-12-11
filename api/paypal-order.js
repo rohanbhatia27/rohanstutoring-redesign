@@ -7,11 +7,12 @@ const {
   getPayPalIneligibilityReason,
   getPayPalPurchaseCustomId,
   isValidPayPalOrderId,
-  resolvePayPalPurchaseFromBody,
   validateCompletedPayPalOrder,
+  resolvePayPalPurchaseFromBody,
 } = require('./_lib/_paypal-order-validation.js');
 const { checkRateLimit } = require('./_lib/_rate-limit.js');
 const { syncCheckoutStartedTag } = require('./_lib/_kit.js');
+const orderStore = require('./_lib/_paypal-order-store.js');
 
 // Capture an abandoned-checkout lead without ever blocking or failing payment.
 function captureCheckoutStarted({ baseSlug, email, customerName, value }) {
@@ -69,13 +70,6 @@ async function handleCreateOrder(req, res, body) {
             description,
           },
         ],
-        payer: {
-          name: {
-            given_name: customer.customerName.split(' ')[0] || '',
-            surname: customer.customerName.split(' ').slice(1).join(' ') || '',
-          },
-          email_address: customer.email,
-        },
       }),
     });
 
@@ -86,6 +80,8 @@ async function handleCreateOrder(req, res, body) {
     }
 
     const order = await orderResponse.json();
+    if (!isValidPayPalOrderId(order.id)) throw new Error('Invalid PayPal order ID returned');
+    await orderStore.save({ orderID: order.id, customer, purchase, currency: PAYPAL_CURRENCY });
 
     captureCheckoutStarted({
       baseSlug: purchase.baseSlug,
@@ -111,19 +107,36 @@ async function handleCaptureOrder(req, res, body) {
     return res.status(400).json({ error: 'Invalid PayPal order ID.' });
   }
 
-  const resolved = resolvePayPalPurchaseFromBody(body);
-  if (resolved.error) {
-    return res.status(400).json({ error: resolved.error });
-  }
-
-  const { purchase, customer } = resolved;
-
-  const rl = await checkRateLimit(req, { bucket: 'payment', email: customer.email });
-  if (rl.limited) {
-    return res.status(429).json({ error: rl.message });
-  }
-
   try {
+    let saved;
+    try {
+      saved = await orderStore.load(orderID);
+    } catch (error) {
+      if (error.code !== 'PAYPAL_ORDER_NOT_FOUND') throw error;
+      const cutoff = Date.parse(String(process.env.PAYPAL_LEGACY_ORDER_CUTOFF || ''));
+      if (!Number.isFinite(cutoff)) throw error;
+      const resolved = resolvePayPalPurchaseFromBody(body);
+      if (resolved.error || getPayPalIneligibilityReason(body, resolved.purchase)) throw new Error('Invalid legacy checkout');
+      const token = await getPayPalAccessToken();
+      const response = await fetch(`${PAYPAL_API}/v2/checkout/orders/${encodeURIComponent(orderID)}`, {
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      });
+      if (!response.ok) throw new Error('Legacy PayPal order lookup failed');
+      const order = await response.json();
+      const unit = order.purchase_units?.[0];
+      const created = Date.parse(order.create_time || '');
+      if (order.id !== orderID || order.status !== 'APPROVED' || !Number.isFinite(created) || created >= cutoff ||
+          order.purchase_units?.length !== 1 || unit.custom_id !== getPayPalPurchaseCustomId(resolved.purchase) ||
+          unit.amount?.currency_code !== PAYPAL_CURRENCY || unit.amount?.value !== formatPayPalAmount(resolved.purchase.amount)) {
+        throw new Error('Legacy PayPal order could not be verified');
+      }
+      await orderStore.save({ orderID, customer: resolved.customer, purchase: resolved.purchase, currency: PAYPAL_CURRENCY });
+      saved = { ...resolved, amountCents: resolved.purchase.amount, currency: PAYPAL_CURRENCY };
+    }
+    const { purchase, customer } = saved;
+    if (!purchase || purchase.amount !== saved.amountCents || saved.currency !== PAYPAL_CURRENCY || !customer.email) throw new Error('Invalid saved PayPal order');
+    const rl = await checkRateLimit(req, { bucket: 'payment', email: customer.email });
+    if (rl.limited) return res.status(429).json({ error: rl.message });
     const accessToken = await getPayPalAccessToken();
 
     const captureResponse = await fetch(
